@@ -6,11 +6,11 @@ Dag4.Net provides secure wallet primitives (secp256k1), deterministic JSON norma
 
 ## Signing Methods Overview
 
-In Constellation, there are three distinct modes for signing, depending on whether you’re signing a transaction or arbitrary data (off-chain). Dag4.Net implements methods (2) and (3). Method (1) is documented for completeness and planned separately.
+In Constellation, there are three distinct modes for signing, depending on whether you're signing a transaction or arbitrary data (off-chain). Dag4.Net implements all three methods.
 
 | Purpose | High-level Steps | Notes / Key Differences |
 | --- | --- | --- |
-| 1. Native value / token transaction | 1) Build transaction object<br>2) Serialize using Kryo (no compression)<br>3) SHA-256 of bytes<br>4) SHA-512 of hex(lower) of that hash<br>5) ECDSA (secp256k1) sign → DER<br>6) Insert `{ publicKey, signature }` into `proofs` | Not implemented in Dag4.Net at this time (Kryo pipeline). |
+| 1. Native value / token transaction | 1) Build transaction object<br>2) Custom encoding + Kryo serialization<br>3) SHA-256 of bytes<br>4) SHA-512 of hex(lower) of that hash<br>5) ECDSA (secp256k1) sign → DER (low-S)<br>6) Insert `{ publicKey, signature }` into `proofs` | Implemented: `DagAddress.PrepareTransaction()` + `DagAddress.SignTransaction()`. |
 | 2. Advanced / control transaction types | 1) Normalize object (sort keys, drop nulls) with L0Json<br>2) UTF-8 → Brotli(quality=2, window=22)<br>3) SHA-256 of compressed bytes<br>4) SHA-512 of hex(lower) of that hash<br>5) ECDSA (secp256k1) sign → DER (low-S)<br>6) Insert into `proofs` | Implemented: `DagAddress.SignL0(json)` returns `DerSignature`. |
 | 3. Arbitrary data / message signing (off-chain) | 1) Normalize JSON (L0Json)<br>2) Base64 the UTF-8 bytes<br>3) Prefix with "\u0019Constellation Signed Data:\n" + length + "\n" + base64<br>4) SHA-256 → hex(lower) → SHA-512<br>5) ECDSA (secp256k1) sign → DER (low-S) | Implemented: `DagAddress.SignData(json)`; `DagAddress.VerifyData(json, derHex)`. |
 
@@ -47,6 +47,34 @@ using Dag4.Net;
 var wallet = DagAddress.FromPrivateKeyHex("0x<32-byte-hex>");
 var dag = wallet.ToDagAddress();            // e.g., DAG1...
 var publicKeyHex = wallet.ToPublicKeyHex(); // 64-byte X||Y hex (lowercase)
+```
+
+### Create and sign a native DAG token transaction
+```csharp
+// Get the last transaction reference from the network API
+var parent = new TransactionReference
+{
+    Hash = "abc123previoushash",  // Use 64 zeros for first transaction
+    Ordinal = 1
+};
+
+// Prepare a transaction (amounts in DAG, converted to datoshi internally)
+var tx = DagAddress.PrepareTransaction(
+    source: wallet.ToDagAddress(),
+    destination: "DAG88888...",
+    amount: 100.5m,      // 100.5 DAG
+    parent: parent,
+    fee: 0m              // optional fee
+);
+
+// Sign the transaction
+var signedTx = wallet.SignTransaction(tx);
+
+// Serialize for network submission (using System.Text.Json)
+var json = JsonSerializer.Serialize(signedTx, new JsonSerializerOptions
+{
+    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+});
 ```
 
 ### Sign and verify data (dag4.js-style)
@@ -88,8 +116,16 @@ var normalizedText = L0Json.NormalizeToString(json); // string → string
   - `DagDataSignature SignData(string jsonMessage)`
   - `bool VerifyData(string jsonMessage, string signatureDerHex)`
   - `DerSignature SignL0(string jsonMessage)`
+  - `static SignedTransaction PrepareTransaction(string source, string destination, decimal amount, TransactionReference parent, decimal fee = 0m)`
+  - `SignedTransaction SignTransaction(SignedTransaction transaction)`
 
-- Types
+- Transaction Types
+  - `SignedTransaction`: Complete transaction structure for network submission
+  - `TransactionValue`: Core transaction data (source, destination, amount, fee, parent, salt)
+  - `TransactionReference`: Reference to parent transaction (hash, ordinal)
+  - `SignatureProof`: Signature proof containing public key ID and signature
+
+- Signature Types
   - `PublicKey`: 64-byte X||Y (big-endian)
     - `ReadOnlySpan<byte> AsBytes()`
     - `string AsHex()`
@@ -111,7 +147,8 @@ var normalizedText = L0Json.NormalizeToString(json); // string → string
 - Public key format is uncompressed 64-byte X||Y (lowercase hex when stringified).
 - Signatures are ASN.1 DER; signatures produced by this library are normalized to low-S.
 - JSON inputs are normalized (sorted object keys, nulls removed, array order preserved) before hashing.
-- Kryo signing is not supported in this build.
+- Native token transactions use custom encoding with Kryo serialization (dag4.js-compatible).
+- Transaction amounts and fees are specified in DAG units and converted to datoshi (1 DAG = 1e8 datoshi).
 
 ## License
 

@@ -147,6 +147,39 @@ internal static class DagCrypto
     }
 
     /// <summary>
+    /// Sign a transaction using Kryo serialization.
+    /// Pipeline: Encode transaction value -> Kryo serialize -> SHA-256 -> hex(lower) -> SHA-512 -> ECDSA sign (DER, low-S)
+    /// This matches dag4.js transaction signing.
+    /// </summary>
+    internal static DerSignature SignTransaction(ECDsa ecdsa, TransactionValue value)
+    {
+        ArgumentNullException.ThrowIfNull(ecdsa);
+        ArgumentNullException.ThrowIfNull(value);
+
+        // Encode the transaction value
+        var encodedTx = TransactionEncoder.GetEncoded(value);
+
+        // Kryo serialize
+        var serializedTx = TransactionEncoder.KryoSerialize(encodedTx, setReferences: false);
+
+        // Hash: SHA-256 -> hex(lower) -> SHA-512
+        var serializedBytes = Convert.FromHexString(serializedTx);
+        var h256 = SHA256.HashData(serializedBytes);
+        var h256HexLower = Convert.ToHexString(h256).ToLowerInvariant();
+        var h512 = SHA512.HashData(Encoding.UTF8.GetBytes(h256HexLower));
+
+        // Sign
+        var der = ecdsa.SignHash(h512, DSASignatureFormat.Rfc3279DerSequence);
+        var derLowS = NormalizeDerToLowS(der);
+
+        // Verify locally
+        if (!ecdsa.VerifyHash(h512, derLowS, DSASignatureFormat.Rfc3279DerSequence))
+            throw new InvalidOperationException("Local verify failed (transaction sign)");
+
+        return DerSignature.FromBytes(derLowS);
+    }
+
+    /// <summary>
     /// Normalize a DER-encoded ECDSA signature to low-S form per secp256k1 group order.
     /// </summary>
     internal static byte[] NormalizeDerToLowS(ReadOnlyMemory<byte> derSignature)

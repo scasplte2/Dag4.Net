@@ -149,6 +149,66 @@ public sealed class DagAddress
         return DagCrypto.SignL0(ecdsa, jsonMessage);
     }
 
+    /// <summary>
+    /// Prepare a native DAG token transaction.
+    /// Amount and fee are in DAG units (will be converted to datoshi: 1 DAG = 1e8 datoshi).
+    /// Returns a SignedTransaction ready to be signed.
+    /// </summary>
+    public static SignedTransaction PrepareTransaction(
+        string source,
+        string destination,
+        decimal amount,
+        TransactionReference parent,
+        decimal fee = 0m)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(parent);
+
+        if (source == destination)
+            throw new ArgumentException("An address cannot send a transaction to itself");
+
+        if (amount < 0.00000001m)
+            throw new ArgumentException("Send amount must be greater than or equal to 1e-8 DAG");
+
+        if (fee < 0m)
+            throw new ArgumentException("Send fee must be greater than or equal to zero");
+
+        // Convert DAG to datoshi (1 DAG = 1e8 datoshi)
+        var amountDatoshi = (long)Math.Floor(amount * 100_000_000m);
+        var feeDatoshi = (long)Math.Floor(fee * 100_000_000m);
+
+        return SignedTransaction.Create(source, destination, amountDatoshi, parent, feeDatoshi);
+    }
+
+    /// <summary>
+    /// Sign a transaction and return the complete signed transaction.
+    /// The transaction must have been created via PrepareTransaction.
+    /// The signature and public key are added to the transaction's proofs.
+    /// </summary>
+    public SignedTransaction SignTransaction(SignedTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (_privateKey32 is not byte[] d) throw new InvalidOperationException("This instance was not created with a private key");
+
+        using var ecdsa = DagCrypto.CreateSecp256k1FromPrivateKey(d);
+        var signature = DagCrypto.SignTransaction(ecdsa, transaction.Value);
+
+        // Get public key (64-byte X||Y, no 0x04 prefix)
+        var publicKeyHex = ToPublicKeyHex();
+
+        // Add signature to transaction proofs
+        var proof = new SignatureProof
+        {
+            Id = publicKeyHex,
+            Signature = signature.AsAsn1DerHex()
+        };
+
+        transaction.Proofs.Add(proof);
+
+        return transaction;
+    }
+
     private static byte[] Pad32(byte[] v)
     {
         if (v.Length == 32) return v;
